@@ -1,0 +1,65 @@
+{
+  "scene": "rotor-failure",
+  "create": {
+    "event_id": "opening",
+    "version": 0,
+    "initial": {
+      "history": {
+        "-1": {
+          "speed": 12,
+          "direction": 0
+        },
+        "0": {
+          "speed": 12,
+          "direction": 0
+        }
+      }
+    }
+  },
+  "events": [
+    {
+      "action": "service",
+      "input": {
+        "event_id": "event-0",
+        "version": 0,
+        "component": "blade3",
+        "operation": "fault"
+      }
+    },
+    {
+      "action": "step",
+      "input": {
+        "event_id": "event-1",
+        "version": 1,
+        "beat": 1,
+        "observation": {
+          "speed": 12,
+          "direction": 0
+        }
+      }
+    },
+    {
+      "action": "step",
+      "input": {
+        "event_id": "event-2",
+        "version": 2,
+        "beat": 2,
+        "observation": {
+          "speed": 14,
+          "direction": 0
+        }
+      }
+    },
+    {
+      "action": "step",
+      "input": {
+        "event_id": "event-3",
+        "version": 3,
+        "beat": 3,
+        "observation": {
+          "missing": true
+        }
+      }
+    }
+  ]
+}

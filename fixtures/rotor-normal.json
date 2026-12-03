@@ -1,0 +1,34 @@
+{
+  "scene": "rotor-normal",
+  "create": {
+    "event_id": "opening",
+    "version": 0,
+    "initial": {
+      "history": {
+        "-1": {
+          "speed": 12,
+          "direction": 0
+        },
+        "0": {
+          "speed": 12,
+          "direction": 0
+        }
+      }
+    }
+  },
+  "events": [
+    {
+      "action": "step",
+      "input": {
+        "event_id": "event-0",
+        "version": 0,
+        "beat": 1,
+        "observation": {
+          "speed": 12,
+          "direction": 0
+        },
+        "yaw_error": 0
+      }
+    }
+  ]
+}

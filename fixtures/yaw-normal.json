@@ -1,0 +1,21 @@
+{
+  "scene": "yaw-normal",
+  "create": {
+    "event_id": "opening",
+    "version": 0,
+    "initial": {
+      "twist": 20
+    }
+  },
+  "events": [
+    {
+      "action": "step",
+      "input": {
+        "event_id": "event-0",
+        "version": 0,
+        "beat": 1,
+        "direction": 10
+      }
+    }
+  ]
+}
