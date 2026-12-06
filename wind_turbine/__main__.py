@@ -3,7 +3,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import audit, demo, joint
+from . import audit, demo, fatigue, joint
 from .exact import InputError, Rejected, encode
 from .store import Store
 
@@ -30,6 +30,15 @@ def parser():
         else:
             run = actions.add_parser('run')
             run.add_argument('--fixture',required=True,type=Path)
+    fatigue_cmd = commands.add_parser('fatigue', help='轴系疲劳查询与试拍办理')
+    fatigue_actions = fatigue_cmd.add_subparsers(dest='action', required=True)
+    fatigue_query = fatigue_actions.add_parser('query')
+    fatigue_query.add_argument('--scene', required=True)
+    fatigue_trial = fatigue_actions.add_parser('trial')
+    fatigue_trial.add_argument('--scene', required=True)
+    fatigue_trial.add_argument('--input', required=True, type=Path)
+    fatigue_trial.add_argument('--cap', required=True, help='累计损伤上限（整数或精确分数）')
+    fatigue_trial.add_argument('--method', choices=fatigue.METHODS, default=fatigue.DEFAULT_METHOD)
     return root
 
 
@@ -69,6 +78,14 @@ def main(argv=None):
                 store.init()
                 result = demo.run(store)
                 status = 0 if result['code']=='OK' else 2
+            elif args.system == 'fatigue':
+                if args.action == 'query':
+                    with store.transaction(write=False):
+                        result = fatigue.query(store, args.scene)
+                else:
+                    result = fatigue.trial_submit(store, args.scene, read(args.input),
+                                                 args.cap, method=args.method)
+                    status = 0 if result.get('accepted') else 2
             elif args.action == 'show':
                 if args.beat is not None and args.beat < 1:
                     raise InputError('beat must be positive')

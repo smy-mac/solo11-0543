@@ -60,6 +60,38 @@ python3 -B -m wind_turbine --db "$work/wind.sqlite" joint show --scene sample --
 
 上述 `sample` 首拍结果的 `frames.drive` 字段节选为 `{"pressure":"4","speed":"3","torque":"8","energy":"24"}`。这组实绩即使在下一个服务事件之后仍可查到。每个写入回执附场景、事件标识、版本及拍号。完全相同的事件返还原回执，包括拒绝回执。同一标识改载荷触发 `EVENT_CONFLICT`。退出码 0 表示读取或提交成功，2 表示业务拒绝，3 表示输入错误，4 表示存储或审计错误。审计按回执顺序在新临时库重算，差异显示表及主键或回执序号。
 
+## 轴系疲劳查询与试拍办理
+
+`wind_turbine/fatigue.py` 只使用合成载荷指标，不需要材料参数或外部工具。每个已结算的联合拍按同一场景、同一结算拍配对转子与传动实绩，取一个有符号载荷点：
+
+```
+load = rotor_frames.aero - drive_frames.torque - drive_frames.brake_torque
+```
+
+即转子实绩气动转矩减去传动实绩的实际发电转矩与实际制动转矩。请求转矩不能代替实际转矩；制动拍交电为零但 `brake_torque=64`，载荷为负，仍留在序列里。查询直接读已落账的成对帧，关库重开或老场景都能回查；观测补录、维修和重送回执不产生新点。
+
+记账用四点雨流法：按拍取转折点（连续相等值合并，单调段只留端点）；四个连续转折点中中间一段幅值不大于两侧各自幅值时，中间一段计一个整循环（损伤为幅值平方），移除中间两点后继续检查；残余相邻转折各按半循环计幅值平方的一半。查询分别返回 `closed_damage`（已闭合损伤）与 `half_damage`（当前半循环折算量），均为精确有理数（JSON 中为约分字符串）。半循环只反映查账当时的未闭合序列，后续办拍时整段重算，旧半循环仍可参与闭合。
+
+```sh
+python3 -B -m wind_turbine --db "$work/wind.sqlite" fatigue query --scene sample
+cat > "$work/trial.json" <<'JSON'
+{"event_id":"trial-beat-4","version":3,"beat":4,"observation":{"speed":8,"direction":0},"request":2}
+JSON
+python3 -B -m wind_turbine --db "$work/wind.sqlite" fatigue trial --scene sample --input "$work/trial.json" --cap 30
+python3 -B -m wind_turbine --db "$work/wind.sqlite" fatigue trial --scene sample --input "$work/trial.json" --cap 24 --method bound
+```
+
+`fatigue trial` 接收一笔与 `joint step` 同形的待结算输入和教员给出的累计损伤上限。它先在不落库的穿透试算中调用同一段 `joint.step` 生产逻辑取得试拍载荷，把它接在已结算序列后核定；只有核定在上限内才经原 `joint step` 入口过账，过账在写事务内复核版本、拍号与事件标识。超限时返回 `TRIAL_DAMAGE_LIMIT`（精确办法）或 `TRIAL_BOUND_HOLD`（上界办法），退出码 2，不推进拍号、不留试算实绩；核定后若有中间报送改变版本，旧输入过账得到 `VERSION_CONFLICT`。同一事件重送取回原回执。
+
+核签办法二选一，**实际入口默认采用 `exact` 精确四点雨流核签**（裁决依据：它与查询口径完全一致，用 Fraction 对整段序列重算 `closed_damage + half_damage`，`<= cap` 才办理，等于上限可办，旧半循环可继续闭合）。另提供 `--method bound` 保守上界筛查，上界为 `整段最大载荷跨度 × 转折序列总变差 / 2`，便于复核员手工重算安全证据；上界超限只返回 `TRIAL_BOUND_HOLD` 并给出上界，不声称精确损伤已证实超限。无论用哪种办法办拍，`fatigue query` 与试拍结果中的 `exact_*` 字段都报告精确损伤。
+
+验收数值（默认健康机，期初两条观测及之后各拍均为风速 8、风向 0）：原入口依次请求 8、4、6，载荷为 `8、12、10`，查询得 `closed_damage=0`、`half_damage=10`；第四拍请求 2 的试拍载荷为 `14`，整段闭合 `12→10` 整循环（损伤 4）并留下 `8→14` 半循环（折算 18），合计 22，故上限 21 拒办；该笔的保守上界为 `6 × 10 / 2 = 30`，上限 24 时精确办法核签、上界办法暂缓；上限 30 时两种办法都办成第四拍，查询为闭合 4、半循环 18。关库重开并以原事件重送第四拍后损伤仍为 22；再按原入口报操作员停车，实绩载荷 `-48`，查询闭合仍为 4，残余 `8→14`（半循环 18）与 `14→-48`（半循环 1922）合计 1940。这些从试拍办理到实绩回查的回归用例在 `tests/test_fatigue.py`：
+
+```sh
+python3 -B -m unittest tests.test_fatigue -v
+python3 -B -m unittest discover -s tests -v
+```
+
 ## 数值约定
 
 每拍 1 s。单位为 °、m/s、rad/s、N·m、°C、合成 kPa、合成 mPa·s、W、J。输入有理量使用 JSON 整数、十进制字符串或分数字符串。输出和存储使用约分字符串。风速域 0–25，方位和风向为 [0,360)，桨距 0–30，期初扭角 −30–30，转速 0–4，温度 20–80，请求转矩 0–8。场景冻结 `wind_turbine/rules.json` 的版本、内容和摘要。查表精确线性插值，域内超出节点区间取端值。
