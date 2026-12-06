@@ -60,6 +60,24 @@ python3 -B -m wind_turbine --db "$work/wind.sqlite" joint show --scene sample --
 
 上述 `sample` 首拍结果的 `frames.drive` 字段节选为 `{"pressure":"4","speed":"3","torque":"8","energy":"24"}`。这组实绩即使在下一个服务事件之后仍可查到。每个写入回执附场景、事件标识、版本及拍号。完全相同的事件返还原回执，包括拒绝回执。同一标识改载荷触发 `EVENT_CONFLICT`。退出码 0 表示读取或提交成功，2 表示业务拒绝，3 表示输入错误，4 表示存储或审计错误。审计按回执顺序在新临时库重算，差异显示表及主键或回执序号。
 
+## 恒风交电核定与凭证核销
+
+`rating` 子命令为恒风试验核定交电保证：风速在申报闭区间内时，连续两拍每拍至少交多少焦耳。核定在 `wind_turbine/rating.py`，只覆盖健康、对风且正常运行的联合场景：三片桨从零度起步，四条风速观测（期初两条与试验两拍各一条）取同一未知值，风向均为零。
+
+```sh
+cat > "$work/cert.json" <<'JSON'
+{"application":"cert-1","interval":["8","12"],"requests":["8","8"],"bound":"22"}
+JSON
+python3 -B -m wind_turbine --db "$work/wind.sqlite" rating apply --input "$work/cert.json"
+python3 -B -m wind_turbine --db "$work/wind.sqlite" rating show --voucher cert-1
+python3 -B -m wind_turbine --db "$work/wind.sqlite" rating redeem --voucher cert-1 --scene sample
+```
+
+- `apply` 的申请含 `application`（标识）、`interval`（有理数风速闭区间，0–25）、`requests`（两拍各自固定的转矩请求，0–8）、`bound`（统一的每拍交电下限，0–32），可选 `initial` 的 `speed`、`oil`、`bearing`（值域同 `create`，默认 2、40、40）。凭证冻结核定使用的规则与期初条件。提交申请只核算和存证，不替任何联合场景结算；相同标识改载荷触发 `APPLICATION_CONFLICT`。
+- 回执 `verdict`：`ISSUED` 表示区间内每个风速两拍都没有制动且各自达到下限；`REFUTED` 的 `evidence` 带能在联合入口重现的风速、失败拍和实交量（`delivered`）或制动原因（`braking`、`reasons`）；`PENDING` 表示证明不了，可收窄范围再报。核定逐段保留风速、桨距和转矩的关系，恰好贴在验收线上的边界也能签发。
+- `show` 查询凭证，`usable` 为真时才能据此开展带凭证的试验。
+- `redeem` 按联合账真正采信的观测和已结算的实绩核销：场景须按凭证所载期初条件和规则新建，教员仍用 `joint step` 报送。前两拍须在同一恒风下（四条观测同值且在区间内）、请求一致、无制动且各自过线。每拍核对结果单独保留；两拍风速不同则整次试验判 `NOT_REDEEMABLE`，再办第三拍也不能补成凭证指定的前两拍。
+
 ## 数值约定
 
 每拍 1 s。单位为 °、m/s、rad/s、N·m、°C、合成 kPa、合成 mPa·s、W、J。输入有理量使用 JSON 整数、十进制字符串或分数字符串。输出和存储使用约分字符串。风速域 0–25，方位和风向为 [0,360)，桨距 0–30，期初扭角 −30–30，转速 0–4，温度 20–80，请求转矩 0–8。场景冻结 `wind_turbine/rules.json` 的版本、内容和摘要。查表精确线性插值，域内超出节点区间取端值。

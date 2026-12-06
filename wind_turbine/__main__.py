@@ -3,7 +3,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import audit, demo, joint
+from . import audit, demo, joint, rating
 from .exact import InputError, Rejected, encode
 from .store import Store
 
@@ -30,6 +30,15 @@ def parser():
         else:
             run = actions.add_parser('run')
             run.add_argument('--fixture',required=True,type=Path)
+    family = commands.add_parser('rating')
+    actions = family.add_subparsers(dest='action',required=True)
+    apply_cmd = actions.add_parser('apply')
+    apply_cmd.add_argument('--input',required=True,type=Path)
+    show_cmd = actions.add_parser('show')
+    show_cmd.add_argument('--voucher',required=True)
+    redeem_cmd = actions.add_parser('redeem')
+    redeem_cmd.add_argument('--voucher',required=True)
+    redeem_cmd.add_argument('--scene',required=True)
     return root
 
 
@@ -69,6 +78,16 @@ def main(argv=None):
                 store.init()
                 result = demo.run(store)
                 status = 0 if result['code']=='OK' else 2
+            elif args.system == 'rating':
+                if args.action == 'apply':
+                    result = rating.apply(store,read(args.input))
+                    status = 0 if result['accepted'] else 2
+                elif args.action == 'show':
+                    with store.transaction(write=False):
+                        result = rating.show(store,args.voucher)
+                else:
+                    with store.transaction(write=False):
+                        result = rating.redeem(store,args.voucher,args.scene)
             elif args.action == 'show':
                 if args.beat is not None and args.beat < 1:
                     raise InputError('beat must be positive')

@@ -7,6 +7,7 @@ from .exact import encode
 CURRENT = ('blade_states','yaw_positions','cable_states','oil_circuits','bearing_states')
 FRAMES = ('rotor_frames','yaw_frames','drive_frames')
 TABLES = ('scenarios','wind_observations',*CURRENT,*FRAMES,'incidents','receipts')
+RATING_TABLES = ('ratings',)
 
 
 class Store:
@@ -59,7 +60,11 @@ class Store:
                 PRIMARY KEY(scene,generation), {foreign})''')
             self.db.execute(f'''CREATE TABLE receipts (seq INTEGER PRIMARY KEY, {prefix}, event TEXT NOT NULL,
                 payload TEXT NOT NULL, result TEXT NOT NULL, UNIQUE(scene,event), {foreign})''')
-            for table in (*FRAMES,'receipts','wind_observations'):
+            self.db.execute('''CREATE TABLE ratings (
+                application TEXT PRIMARY KEY, payload TEXT NOT NULL, config TEXT NOT NULL,
+                config_digest TEXT NOT NULL, initial TEXT NOT NULL, verdict TEXT NOT NULL,
+                evidence TEXT NOT NULL)''')
+            for table in (*FRAMES,'receipts','wind_observations',*RATING_TABLES):
                 for op in ('UPDATE','DELETE'):
                     self.db.execute(f'''CREATE TRIGGER {table}_no_{op.lower()} BEFORE {op} ON {table}
                         BEGIN SELECT RAISE(ABORT,'immutable fact'); END''')
