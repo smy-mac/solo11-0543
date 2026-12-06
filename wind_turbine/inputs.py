@@ -60,25 +60,56 @@ def initial(obj):
     return result
 
 
+def support_request(obj):
+    fields(obj, ('baseline_requests','support_request','min_extra_energy',
+                 'payback_requests','payback_shortfall_limit','weather'))
+    if not isinstance(obj['baseline_requests'], list) or not obj['baseline_requests']:
+        raise InputError('baseline_requests must be a non-empty array')
+    horizon = len(obj['baseline_requests'])
+    if not isinstance(obj['payback_requests'], list) or len(obj['payback_requests']) != horizon-1:
+        raise InputError('payback_requests must cover every payback beat')
+    if not isinstance(obj['weather'], list) or len(obj['weather']) != horizon:
+        raise InputError('weather must cover every application beat')
+    result = dict(
+        baseline_requests=[number(x, 0, 8) for x in obj['baseline_requests']],
+        support_request=number(obj['support_request'], 0, 8),
+        min_extra_energy=number(obj['min_extra_energy'], 0, 64),
+        payback_requests=[[number(x, 0, 8) for x in slot]
+                          if isinstance(slot, list) and slot else (_ for _ in ()).throw(
+                              InputError('each payback slot must be a non-empty array'))
+                          for slot in obj['payback_requests']],
+        payback_shortfall_limit=number(obj['payback_shortfall_limit'], 0, 64),
+        weather=[observation(w) for w in obj['weather']])
+    return result
+
+
 def normalize(action, data, source='joint'):
     required = {
         'create': ('initial',), 'observe': ('beat','observation'),
-        'service': ('component','operation'), 'step': ('beat',)
+        'service': ('component','operation'), 'step': ('beat',),
+        'support': ('beat','application')
     }[action]
     bench = {'rotor': ('yaw_error','brake'), 'yaw': ('direction','mode'),
              'drive': ('aero','speed','mode')}.get(source, ())
     optional = {
         'create': (), 'observe': (), 'service': ('generation',),
-        'step': ('observation','observation_ref','request','stop','restart','incident','unwind') + bench
+        'step': ('observation','observation_ref','request','stop','restart','incident','unwind') + bench,
+        'support': ('observation','observation_ref')
     }[action]
     fields(data, ('event_id','version')+required, optional)
     result = dict(event_id=identity(data['event_id']), version=integer(data['version']))
     if action == 'create':
         result['initial'] = initial(data['initial'])
-    if action in ('step','observe'):
+    if action in ('step','observe','support'):
         result['beat'] = integer(data['beat'],1)
         if 'observation' in data:
             result['observation'] = observation(data['observation'])
+    if action == 'support':
+        result['application'] = support_request(data['application'])
+        if 'observation_ref' in data:
+            if 'observation' in data:
+                raise InputError('observation and reference are mutually exclusive')
+            result['observation_ref'] = identity(data['observation_ref'])
     if action == 'service':
         component, operation = data['component'], data['operation']
         if component not in ('blade1','blade2','blade3','pump','cooler') or operation not in ('fault','repair'):

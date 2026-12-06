@@ -6,7 +6,9 @@ from .exact import encode
 
 CURRENT = ('blade_states','yaw_positions','cable_states','oil_circuits','bearing_states')
 FRAMES = ('rotor_frames','yaw_frames','drive_frames')
-TABLES = ('scenarios','wind_observations',*CURRENT,*FRAMES,'incidents','receipts')
+SUPPORT_TABLES = ('supports','support_states')
+TABLES = ('scenarios','wind_observations',*CURRENT,*FRAMES,'incidents','receipts',*SUPPORT_TABLES)
+SCHEMA_VERSION = 2
 
 
 class Store:
@@ -33,39 +35,58 @@ class Store:
 
     def check(self):
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        if version != 1:
+        if version not in (1, SCHEMA_VERSION):
             raise sqlite3.DatabaseError(f'unknown or uninitialized schema version {version}')
 
     def init(self):
         with self.transaction():
-            v = self.db.execute('PRAGMA user_version').fetchone()[0]
-            if v:
+            version = self.db.execute('PRAGMA user_version').fetchone()[0]
+            if version:
                 self.check()
-                return
-            self.db.execute('''CREATE TABLE scenarios (
-                scene TEXT PRIMARY KEY, source TEXT NOT NULL, initial TEXT NOT NULL,
-                config TEXT NOT NULL, config_digest TEXT NOT NULL, beat INTEGER NOT NULL,
-                version INTEGER NOT NULL, state TEXT NOT NULL, UNIQUE(scene,source))''')
-            foreign = 'FOREIGN KEY(scene,source) REFERENCES scenarios(scene,source)'
-            prefix = 'scene TEXT NOT NULL, source TEXT NOT NULL'
-            for table in CURRENT:
-                self.db.execute(f'CREATE TABLE {table} ({prefix}, unit TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scene,unit), {foreign})')
-            for table in FRAMES:
-                self.db.execute(f'CREATE TABLE {table} ({prefix}, beat INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scene,beat), {foreign})')
-            self.db.execute(f'''CREATE TABLE wind_observations ({prefix}, beat INTEGER NOT NULL,
-                revision INTEGER NOT NULL, event TEXT NOT NULL, data TEXT NOT NULL,
-                PRIMARY KEY(scene,beat,revision), {foreign})''')
-            self.db.execute(f'''CREATE TABLE incidents ({prefix}, generation INTEGER NOT NULL, data TEXT NOT NULL,
-                PRIMARY KEY(scene,generation), {foreign})''')
-            self.db.execute(f'''CREATE TABLE receipts (seq INTEGER PRIMARY KEY, {prefix}, event TEXT NOT NULL,
-                payload TEXT NOT NULL, result TEXT NOT NULL, UNIQUE(scene,event), {foreign})''')
-            for table in (*FRAMES,'receipts','wind_observations'):
-                for op in ('UPDATE','DELETE'):
-                    self.db.execute(f'''CREATE TRIGGER {table}_no_{op.lower()} BEFORE {op} ON {table}
-                        BEGIN SELECT RAISE(ABORT,'immutable fact'); END''')
-            self.db.execute('''CREATE TRIGGER frozen_scene BEFORE UPDATE OF source,initial,config,config_digest
-                ON scenarios BEGIN SELECT RAISE(ABORT,'immutable initial state'); END''')
-            self.db.execute('PRAGMA user_version=1')
+                if version == SCHEMA_VERSION:
+                    return
+            else:
+                self.db.execute('''CREATE TABLE scenarios (
+                    scene TEXT PRIMARY KEY, source TEXT NOT NULL, initial TEXT NOT NULL,
+                    config TEXT NOT NULL, config_digest TEXT NOT NULL, beat INTEGER NOT NULL,
+                    version INTEGER NOT NULL, state TEXT NOT NULL, UNIQUE(scene,source))''')
+                foreign = 'FOREIGN KEY(scene,source) REFERENCES scenarios(scene,source)'
+                prefix = 'scene TEXT NOT NULL, source TEXT NOT NULL'
+                for table in CURRENT:
+                    self.db.execute(f'CREATE TABLE {table} ({prefix}, unit TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scene,unit), {foreign})')
+                for table in FRAMES:
+                    self.db.execute(f'CREATE TABLE {table} ({prefix}, beat INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scene,beat), {foreign})')
+                self.db.execute(f'''CREATE TABLE wind_observations ({prefix}, beat INTEGER NOT NULL,
+                    revision INTEGER NOT NULL, event TEXT NOT NULL, data TEXT NOT NULL,
+                    PRIMARY KEY(scene,beat,revision), {foreign})''')
+                self.db.execute(f'''CREATE TABLE incidents ({prefix}, generation INTEGER NOT NULL, data TEXT NOT NULL,
+                    PRIMARY KEY(scene,generation), {foreign})''')
+                self.db.execute(f'''CREATE TABLE receipts (seq INTEGER PRIMARY KEY, {prefix}, event TEXT NOT NULL,
+                    payload TEXT NOT NULL, result TEXT NOT NULL, UNIQUE(scene,event), {foreign})''')
+                for table in (*FRAMES,'receipts','wind_observations'):
+                    for op in ('UPDATE','DELETE'):
+                        self.db.execute(f'''CREATE TRIGGER {table}_no_{op.lower()} BEFORE {op} ON {table}
+                            BEGIN SELECT RAISE(ABORT,'immutable fact'); END''')
+                self.db.execute('''CREATE TRIGGER frozen_scene BEFORE UPDATE OF source,initial,config,config_digest
+                    ON scenarios BEGIN SELECT RAISE(ABORT,'immutable initial state'); END''')
+            self._migrate_inertia(version)
+            self.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+
+    def _migrate_inertia(self, from_version):
+        prefix = 'scene TEXT NOT NULL, source TEXT NOT NULL'
+        foreign = 'FOREIGN KEY(scene,source) REFERENCES scenarios(scene,source)'
+        self.db.execute(f'''CREATE TABLE IF NOT EXISTS supports ({prefix}, support_event TEXT NOT NULL,
+            data TEXT NOT NULL, PRIMARY KEY(scene,support_event), {foreign})''')
+        self.db.execute(f'''CREATE TABLE IF NOT EXISTS support_states ({prefix}, support_event TEXT NOT NULL,
+            track TEXT NOT NULL, beat INTEGER NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY(scene,support_event,track,beat), {foreign})''')
+        existing = {r[0] for r in self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='support_states'")}
+        for op in ('UPDATE', 'DELETE'):
+            name = f'support_states_no_{op.lower()}'
+            if name not in existing:
+                self.db.execute(f'''CREATE TRIGGER {name} BEFORE {op} ON support_states
+                    BEGIN SELECT RAISE(ABORT,'immutable fact'); END''')
 
     def scene(self, scene):
         return self.db.execute('SELECT * FROM scenarios WHERE scene=?',(scene,)).fetchone()

@@ -31,7 +31,7 @@ python3 -B -m unittest discover -s tests -v
 
 ## 自建联合场景
 
-四个写入子命令都需要 `--scene NAME --input PATH`。输入文件必须含非空 `event_id` 和非负整数 `version`。版本指提交前读到的场景版本。创建版本为 0，后续接受事件使版本增加 1，只有 `step` 推进拍号。
+四个写入子命令都需要 `--scene NAME --input PATH`。输入文件必须含非空 `event_id` 和非负整数 `version`。版本指提交前读到的场景版本。创建版本为 0，后续接受事件使版本增加 1，`step` 与 `support` 推进拍号。
 
 ```sh
 cat > "$work/create.json" <<'JSON'
@@ -59,6 +59,26 @@ python3 -B -m wind_turbine --db "$work/wind.sqlite" joint show --scene sample --
 - `service` 需要 `component`（`blade1`、`blade2`、`blade3`、`pump`、`cooler`）和 `operation`（`fault` 或 `repair`）。维修须在停车时提交并带部件当前 `generation`；登记故障会增加该部件代次。服务不会推进拍号。
 
 上述 `sample` 首拍结果的 `frames.drive` 字段节选为 `{"pressure":"4","speed":"3","torque":"8","energy":"24"}`。这组实绩即使在下一个服务事件之后仍可查到。每个写入回执附场景、事件标识、版本及拍号。完全相同的事件返还原回执，包括拒绝回执。同一标识改载荷触发 `EVENT_CONFLICT`。退出码 0 表示读取或提交成功，2 表示业务拒绝，3 表示输入错误，4 表示存储或审计错误。审计按回执顺序在新临时库重算，差异显示表及主键或回执序号。
+
+## 惯量支援
+
+`joint support` 受理电网向一台正常运行（`RUN`）联合风机调用的一拍惯量支援。每台机同时只办一笔；支援占一拍，随后最多四拍回补。输入需要 `beat`（当前待结算拍）与 `application`，后者包含：
+
+- `baseline_requests`：不参加支援时每拍的基准转矩请求，数组长度即办理总拍数（支援拍加回补拍）。
+- `support_request`：支援拍的转矩请求。
+- `min_extra_energy`：支援拍必须实交的最低额外电量。
+- `payback_requests`：每个回补拍可选的转矩档数组，元素个数比 `baseline_requests` 少一。
+- `payback_shortfall_limit`：每个回补拍相对同拍基准允许少交的电量上限。
+- `weather`：各拍预计风况（`speed` 与 `direction`），长度与 `baseline_requests` 一致。
+
+支援拍与普通 `step` 一样可带内联 `observation` 或 `observation_ref`。办理时从支援前的同一场景状态起算实办与基准两条独立轨迹，两条轨迹都复用 `rotor`、`yaw`、`drive` 的同一套物理，且各从自己的出拍状态续算；试算帧只写入支援账，不混入正式实绩帧。支援拍必须实交到 `min_extra_energy` 且末速严格低于同拍基准，否则退件（`SUPPORT_ENERGY_NOT_DELIVERED`、`SUPPORT_SPEED_NOT_BORROWED`），退件不留任何实绩。受理前还须找到至少一个在各拍少交限额内、最迟于约定末拍让实办转速达到基准的完整安排，否则 `SUPPORT_NO_COMPLETABLE_PLAN`。
+
+默认取舍按稳定次序在可行安排中挑选：优先最早恢复转速（最早重新具备调用资格），其次取回补期间最小的单拍最大少交，最后取字典序最小的请求序列。回执的 `plan` 给出该安排的请求、各拍缺口、预计结清拍和 `eligible_beat`（下一笔申请最早可受理的拍）。
+
+支援拍过账后，后续 `step` 自动按回补办理：请求必须落在当拍 `payback_requests` 档位内（`REQUEST_NOT_IN_PAYBACK_OPTIONS`），实办少交不得超过单上限（`PAYBACK_SHORTFALL_EXCEEDED`，该拍不推进、可换请求重试）。待办拍若经 `joint observe` 补录了新风况，两条轨迹都改用同一份实际采信的观测，剩余拍按新观测重排，已入账的支援拍和已算过的基准拍不回头改；若重排后已无可完成安排，本笔支援记为 `DEFAULTED`（未履约），保留原始实绩并交回普通办理。操作员在回补拍停车时实绩照常写入联合帧，该笔同样记 `DEFAULTED`。首次达到或超过同拍基准转速的拍即 `SETTLED` 结清。
+
+`joint show` 的 `supports` 字段列出每笔支援账：申请内容、状态（`OPEN`/`SETTLED`/`DEFAULTED`）、结清或未履约拍、恢复调用资格的 `eligible_beat`、逐拍 `delivered`（请求、基准与实办电量、缺口）以及 `tracks` 下两条轨迹各自的完整试算帧。`support_available` 表示当前是否可受理新申请。支援未结清时普通 `step` 不能绕开回补，`service` 与新的 `support` 也会被挡下（`SUPPORT_STILL_OPEN`、`SUPPORT_ALREADY_OPEN`）。未参加支援的联合场景仍按原方式办理。
+
 
 ## 数值约定
 
