@@ -3,7 +3,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import audit, demo, joint
+from . import audit, demo, farm, joint
 from .exact import InputError, Rejected, encode
 from .store import Store
 
@@ -30,6 +30,13 @@ def parser():
         else:
             run = actions.add_parser('run')
             run.add_argument('--fixture',required=True,type=Path)
+    slips = commands.add_parser('farm')
+    slip_actions = slips.add_subparsers(dest='action',required=True)
+    for action in ('sign','post'):
+        write = slip_actions.add_parser(action)
+        write.add_argument('--input',required=True,type=Path)
+    query = slip_actions.add_parser('show')
+    query.add_argument('--slip',required=True)
     return root
 
 
@@ -69,6 +76,13 @@ def main(argv=None):
                 store.init()
                 result = demo.run(store)
                 status = 0 if result['code']=='OK' else 2
+            elif args.system == 'farm':
+                if args.action == 'show':
+                    with store.transaction(write=False):
+                        result = farm.show(store,args.slip)
+                else:
+                    result = getattr(farm,args.action)(store,read(args.input))
+                status = 0 if result['accepted'] else 2
             elif args.action == 'show':
                 if args.beat is not None and args.beat < 1:
                     raise InputError('beat must be positive')

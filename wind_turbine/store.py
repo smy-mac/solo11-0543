@@ -59,6 +59,7 @@ class Store:
                 PRIMARY KEY(scene,generation), {foreign})''')
             self.db.execute(f'''CREATE TABLE receipts (seq INTEGER PRIMARY KEY, {prefix}, event TEXT NOT NULL,
                 payload TEXT NOT NULL, result TEXT NOT NULL, UNIQUE(scene,event), {foreign})''')
+            self.db.execute('CREATE TABLE farm_slips (slip TEXT PRIMARY KEY, data TEXT NOT NULL)')
             for table in (*FRAMES,'receipts','wind_observations'):
                 for op in ('UPDATE','DELETE'):
                     self.db.execute(f'''CREATE TRIGGER {table}_no_{op.lower()} BEFORE {op} ON {table}

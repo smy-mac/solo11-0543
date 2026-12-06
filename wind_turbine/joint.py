@@ -171,60 +171,64 @@ def submit(store, scene, action, raw, source='joint', inject=False):
 
 
 def apply(store, scene, action, data, source, config=None, inject=False):
+    with store.transaction():
+        return apply_locked(store, scene, action, data, source, config, inject)
+
+
+def apply_locked(store, scene, action, data, source, config=None, inject=False):
     event = data['event_id']
     payload = encode(dict(action=action,scene=scene,source=source,data=data))
-    with store.transaction():
-        row = store.scene(scene)
-        if row is not None:
-            existing = store.db.execute('SELECT payload,result FROM receipts WHERE scene=? AND event=?', (scene,event)).fetchone()
-            if existing:
-                if existing['payload'] != payload:
-                    return dict(code='EVENT_CONFLICT', accepted=False, scene=scene, event_id=event,
-                                source=row['source'], beat=row['beat'],version=row['version'],state=json.loads(row['state']))
-                return json.loads(existing['result'])
-        if row is None and action != 'create':
-            return dict(code='SCENE_NOT_FOUND',accepted=False,scene=scene,event_id=event)
-        beat = row['beat'] if row else 0
-        version = row['version'] if row else 0
-        state = json.loads(row['state']) if row else None
-        accepted = True
-        result = dict(code='OK')
-        incident = None
-        try:
-            if row is not None and row['source'] != source:
-                raise Rejected('SOURCE_MISMATCH')
-            if version != data['version']:
-                raise Rejected('VERSION_CONFLICT')
-            if action == 'create':
-                if row:
-                    raise Rejected('SCENE_EXISTS')
-                state = seed(store,scene,source,data,config if config is not None else rules())
+    row = store.scene(scene)
+    if row is not None:
+        existing = store.db.execute('SELECT payload,result FROM receipts WHERE scene=? AND event=?', (scene,event)).fetchone()
+        if existing:
+            if existing['payload'] != payload:
+                return dict(code='EVENT_CONFLICT', accepted=False, scene=scene, event_id=event,
+                            source=row['source'], beat=row['beat'],version=row['version'],state=json.loads(row['state']))
+            return json.loads(existing['result'])
+    if row is None and action != 'create':
+        return dict(code='SCENE_NOT_FOUND',accepted=False,scene=scene,event_id=event)
+    beat = row['beat'] if row else 0
+    version = row['version'] if row else 0
+    state = json.loads(row['state']) if row else None
+    accepted = True
+    result = dict(code='OK')
+    incident = None
+    try:
+        if row is not None and row['source'] != source:
+            raise Rejected('SOURCE_MISMATCH')
+        if version != data['version']:
+            raise Rejected('VERSION_CONFLICT')
+        if action == 'create':
+            if row:
+                raise Rejected('SCENE_EXISTS')
+            state = seed(store,scene,source,data,config if config is not None else rules())
+        else:
+            if action in ('step','observe') and data['beat'] != beat+1:
+                raise Rejected('BEAT_CONFLICT')
+            if action == 'observe':
+                result['observation'] = store.observe(scene,source,data['beat'],event,data['observation'])
+            elif action == 'service':
+                result['service'] = service(store,scene,source,data,state)
             else:
-                if action in ('step','observe') and data['beat'] != beat+1:
-                    raise Rejected('BEAT_CONFLICT')
-                if action == 'observe':
-                    result['observation'] = store.observe(scene,source,data['beat'],event,data['observation'])
-                elif action == 'service':
-                    result['service'] = service(store,scene,source,data,state)
-                else:
-                    result, incident = step(store,row,state,data,inject)
-                    beat += 1
-                version += 1
-                store.db.execute('UPDATE scenarios SET beat=?,version=?,state=? WHERE scene=?',
-                                 (beat,version,encode(state),scene))
-                if incident is not None:
-                    store.put('incidents',scene,source,state['generation'],incident)
-        except Rejected as exc:
-            accepted = False
-            result['code'] = str(exc)
-        result.update(scene=scene, source=row['source'] if row else source, event_id=event, accepted=accepted,
-                      beat=beat, version=version, state=state)
-        if row is not None or accepted:
-            seq = store.db.execute('SELECT coalesce(max(seq),0)+1 FROM receipts').fetchone()[0]
-            result['sequence'] = seq
-            store.db.execute('INSERT INTO receipts VALUES (?,?,?,?,?,?)',
-                             (seq,scene,result['source'],event,payload,encode(result)))
-        return json.loads(encode(result))
+                result, incident = step(store,row,state,data,inject)
+                beat += 1
+            version += 1
+            store.db.execute('UPDATE scenarios SET beat=?,version=?,state=? WHERE scene=?',
+                             (beat,version,encode(state),scene))
+            if incident is not None:
+                store.put('incidents',scene,source,state['generation'],incident)
+    except Rejected as exc:
+        accepted = False
+        result['code'] = str(exc)
+    result.update(scene=scene, source=row['source'] if row else source, event_id=event, accepted=accepted,
+                  beat=beat, version=version, state=state)
+    if row is not None or accepted:
+        seq = store.db.execute('SELECT coalesce(max(seq),0)+1 FROM receipts').fetchone()[0]
+        result['sequence'] = seq
+        store.db.execute('INSERT INTO receipts VALUES (?,?,?,?,?,?)',
+                         (seq,scene,result['source'],event,payload,encode(result)))
+    return json.loads(encode(result))
 
 
 def show(store, scene, subsystem=None, beat=None):

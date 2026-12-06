@@ -60,6 +60,35 @@ python3 -B -m wind_turbine --db "$work/wind.sqlite" joint show --scene sample --
 
 上述 `sample` 首拍结果的 `frames.drive` 字段节选为 `{"pressure":"4","speed":"3","torque":"8","energy":"24"}`。这组实绩即使在下一个服务事件之后仍可查到。每个写入回执附场景、事件标识、版本及拍号。完全相同的事件返还原回执，包括拒绝回执。同一标识改载荷触发 `EVENT_CONFLICT`。退出码 0 表示读取或提交成功，2 表示业务拒绝，3 表示输入错误，4 表示存储或审计错误。审计按回执顺序在新临时库重算，差异显示表及主键或回执序号。
 
+## 两机馈线放行单
+
+`farm` 子命令为共用一条馈线、风向固定的两台联合场景（A 恒上风、B 下风）提供两拍放行单。值班员先 `farm sign` 核定可下发的首拍请求组合，再持单 `farm post` 逐拍过账，`farm show --slip` 查单况。单上约定两机接下来两拍的来流观测、首拍各机可选转矩档（每机至多五档）、第二拍固定请求、首拍馈线交电区间与第二拍最低交电。
+
+```sh
+cat > "$work/slip.json" <<'JSON'
+{"slip":"slip-1","scenes":{"A":"turbo-a","B":"turbo-b"},
+ "inflow":{"A":{"1":{"speed":8,"direction":0},"2":{"speed":8,"direction":0}},
+           "B":{"1":{"speed":8,"direction":0},"2":{"speed":8,"direction":0}}},
+ "levels":{"A":[0,4,8],"B":[0,4,8]},
+ "request2":{"A":8,"B":8},
+ "feeder":{"beat1":{"min":14,"max":26},"beat2":{"min":58}}}
+JSON
+cat > "$work/post1.json" <<'JSON'
+{"slip":"slip-1","beat":1,"requests":{"A":0,"B":4}}
+JSON
+cat > "$work/post2.json" <<'JSON'
+{"slip":"slip-1","beat":2}
+JSON
+python3 -B -m wind_turbine --db "$work/wind.sqlite" farm sign --input "$work/slip.json"
+python3 -B -m wind_turbine --db "$work/wind.sqlite" farm post --input "$work/post1.json"
+python3 -B -m wind_turbine --db "$work/wind.sqlite" farm post --input "$work/post2.json"
+python3 -B -m wind_turbine --db "$work/wind.sqlite" farm show --slip slip-1
+```
+
+- 签发要求两场景同处一拍、接下来两拍均未预录观测，期初窗沿用账内已有观测。办理方式为整对核签：逐对用真实结算逻辑模拟首拍，并从该组合实际留下的两机状态（含热状态与转速）接续模拟第二拍。首拍馈线交电须落在 `beat1` 区间（含边界），第二拍合计须达到 `beat2.min`。回执 `grants` 列出全部可下发的首拍请求对，`evaluated` 给出每对的两拍预算与落选原因；无可兑现组合时拒发（`NO_VIABLE_PAIR`）。签发只核定范围，不推进场景。
+- 尾流规则：A 当拍实交转矩达到 4 时，B 当拍入窗风速从来流观测减 6、最低为零，并像普通实收风速一样留账供后续拍使用；A 仅请求达到 4 而实交不足时，B 仍用原风速。
+- `post` 首拍须带 `requests` 且属于 `grants`，否则 `PAIR_NOT_AUTHORIZED`，两机均不推进。第二拍请求固定为单上 `request2`，只接续本单已办理的首拍。过账要求场景版本与核定（或本单首拍）时一致，否则 `SLIP_STALE`；任一机当拍结算不能完成时两机均不过账。过账后的两机实绩仍用 `joint show` 查询，原有各办理入口照常可用。
+
 ## 数值约定
 
 每拍 1 s。单位为 °、m/s、rad/s、N·m、°C、合成 kPa、合成 mPa·s、W、J。输入有理量使用 JSON 整数、十进制字符串或分数字符串。输出和存储使用约分字符串。风速域 0–25，方位和风向为 [0,360)，桨距 0–30，期初扭角 −30–30，转速 0–4，温度 20–80，请求转矩 0–8。场景冻结 `wind_turbine/rules.json` 的版本、内容和摘要。查表精确线性插值，域内超出节点区间取端值。
