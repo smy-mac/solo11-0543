@@ -6,7 +6,8 @@ from .exact import encode
 
 CURRENT = ('blade_states','yaw_positions','cable_states','oil_circuits','bearing_states')
 FRAMES = ('rotor_frames','yaw_frames','drive_frames')
-TABLES = ('scenarios','wind_observations',*CURRENT,*FRAMES,'incidents','receipts')
+LEDGER = 'plan_ledgers'
+TABLES = ('scenarios','wind_observations',*CURRENT,*FRAMES,'incidents','receipts',LEDGER)
 
 
 class Store:
@@ -59,6 +60,9 @@ class Store:
                 PRIMARY KEY(scene,generation), {foreign})''')
             self.db.execute(f'''CREATE TABLE receipts (seq INTEGER PRIMARY KEY, {prefix}, event TEXT NOT NULL,
                 payload TEXT NOT NULL, result TEXT NOT NULL, UNIQUE(scene,event), {foreign})''')
+            self.db.execute(f'''CREATE TABLE {LEDGER} (
+                scene TEXT PRIMARY KEY, data TEXT NOT NULL,
+                FOREIGN KEY(scene) REFERENCES scenarios(scene))''')
             for table in (*FRAMES,'receipts','wind_observations'):
                 for op in ('UPDATE','DELETE'):
                     self.db.execute(f'''CREATE TRIGGER {table}_no_{op.lower()} BEFORE {op} ON {table}

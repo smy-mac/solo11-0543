@@ -21,7 +21,7 @@ def parser():
         show.add_argument('--scene',required=True)
         show.add_argument('--beat',type=int)
         if name == 'joint':
-            for action in ('create','step','observe','service'):
+            for action in ('create','step','observe','service','plan'):
                 write = actions.add_parser(action)
                 write.add_argument('--scene',required=True)
                 write.add_argument('--input',required=True,type=Path)

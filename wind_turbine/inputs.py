@@ -61,6 +61,9 @@ def initial(obj):
 
 
 def normalize(action, data, source='joint'):
+    if action == 'plan':
+        from . import yaw_plan
+        return yaw_plan.normalize_plan(data)
     required = {
         'create': ('initial',), 'observe': ('beat','observation'),
         'service': ('component','operation'), 'step': ('beat',)
@@ -69,7 +72,8 @@ def normalize(action, data, source='joint'):
              'drive': ('aero','speed','mode')}.get(source, ())
     optional = {
         'create': (), 'observe': (), 'service': ('generation',),
-        'step': ('observation','observation_ref','request','stop','restart','incident','unwind') + bench
+        'step': ('observation','observation_ref','request','stop','restart','incident','unwind',
+                 'yaw_plan','replan') + bench
     }[action]
     fields(data, ('event_id','version')+required, optional)
     result = dict(event_id=identity(data['event_id']), version=integer(data['version']))
@@ -115,4 +119,7 @@ def normalize(action, data, source='joint'):
         if source == 'drive':
             result['aero'] = number(data.get('aero',0),0,32)
             result['speed'] = number(data.get('speed',2),0,4)
+        if 'yaw_plan' in data:
+            result['yaw_plan'] = identity(data['yaw_plan'])
+        result['replan'] = flag(data.get('replan',False))
     return result

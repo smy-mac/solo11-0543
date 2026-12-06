@@ -2,7 +2,7 @@ import json
 import sqlite3
 from fractions import Fraction as F
 
-from . import drive, rotor, yaw
+from . import drive, rotor, yaw, yaw_plan
 from .exact import Rejected, digest, encode, rules
 from .inputs import identity, normalize
 from .store import CURRENT, FRAMES
@@ -86,7 +86,7 @@ def transition(store, row, state, data, reasons, failures):
     return code, incident
 
 
-def step(store, row, state, data, inject):
+def step(store, row, state, data, inject, plan_context=None):
     scene, source, beat = row['scene'], row['source'], data['beat']
     mode = state['mode'] if source == 'joint' else data.get('mode', 'BRAKED' if data.get('brake') else 'RUN')
     config = json.loads(row['config'])
@@ -115,7 +115,10 @@ def step(store, row, state, data, inject):
         weather = rotor.window([store.observation(scene,n) for n in range(beat-2,beat+1)])
     if source in ('joint','yaw'):
         direction = weather['observations'][-1].get('direction') if source == 'joint' else data['direction']
-        alignment = yaw.calculate(position,cable,direction,data['unwind'])
+        if plan_context is None:
+            alignment = yaw.calculate(position,cable,direction,data['unwind'])
+        else:
+            alignment = yaw.command(position,cable,direction,plan_context['command'])
         frames['yaw'] = alignment
         reasons.extend(alignment['reasons'])
     if source in ('joint','rotor'):
@@ -162,6 +165,9 @@ def step(store, row, state, data, inject):
     if 'drive' in frames:
         store.put('oil_circuits',scene,source,'oil',transmission['oil'])
         store.put('bearing_states',scene,source,'bearing',transmission['bearing'])
+    if plan_context is not None:
+        yaw_plan.finalize(store,scene,plan_context['ledger'],beat,plan_context['command'],
+                         transmission['energy'],plan_context['revision'])
     return dict(code=code, reasons=reasons, frames=frames), incident
 
 
@@ -204,12 +210,46 @@ def apply(store, scene, action, data, source, config=None, inject=False):
                     raise Rejected('BEAT_CONFLICT')
                 if action == 'observe':
                     result['observation'] = store.observe(scene,source,data['beat'],event,data['observation'])
+                    if source == 'joint':
+                        ledger = yaw_plan.load_ledger(store,scene)
+                        if ledger is not None and ledger['status'] == 'ACTIVE':
+                            result['plan_preview'] = yaw_plan.preview(
+                                store,scene,ledger,result['observation'],
+                                json.loads(row['config']),ledger['request'])
                 elif action == 'service':
                     result['service'] = service(store,scene,source,data,state)
+                elif action == 'plan':
+                    if source != 'joint':
+                        raise Rejected('SOURCE_MISMATCH')
+                    plan_result, ledger = yaw_plan.plan(store,scene,data)
+                    result.update(plan_result)
+                    accepted = plan_result['accepted']
+                    if not accepted:
+                        raise Rejected(plan_result['code'])
+                    yaw_plan.save_ledger(store,scene,ledger)
                 else:
-                    result, incident = step(store,row,state,data,inject)
+                    plan_context = None
+                    if source == 'joint' and data.get('yaw_plan'):
+                        ledger = yaw_plan.validate_reference(store,scene,data['yaw_plan'])
+                        observed = store.observation(scene,data['beat'])
+                        if not data.get('replan',False):
+                            yaw_plan.check_pending(ledger,observed)
+                        command, _, meta = yaw_plan.resolve(
+                            store,scene,ledger,observed,json.loads(row['config']),
+                            F(data['request']),data.get('replan',False))
+                        plan_context = dict(ledger=ledger,command=command,
+                                            revision=observed.get('revision'),meta=meta)
+                        result['plan_command'] = str(command)
+                        result['plan_contingent'] = meta['contingent']
+                    if 'observation_ref' in data:
+                        recorded = store.observation(scene,data['beat'])
+                        if recorded.get('event_id') != data['observation_ref']:
+                            raise Rejected('OBSERVATION_REFERENCE_MISMATCH')
+                    step_result, incident = step(store,row,state,data,inject,plan_context)
+                    result.update(step_result)
                     beat += 1
-                version += 1
+                if action != 'plan':
+                    version += 1
                 store.db.execute('UPDATE scenarios SET beat=?,version=?,state=? WHERE scene=?',
                                  (beat,version,encode(state),scene))
                 if incident is not None:
@@ -251,4 +291,7 @@ def show(store, scene, subsystem=None, beat=None):
         for table in (CURRENT if subsystem is None else owned[subsystem])}
     result['incidents'] = [dict(json.loads(r['data']), generation=r['generation']) for r in store.db.execute(
         'SELECT * FROM incidents WHERE scene=? ORDER BY generation',(scene,))]
+    if subsystem is None:
+        ledger = store.db.execute(f'SELECT data FROM {yaw_plan.LEDGER_TABLE} WHERE scene=?',(scene,)).fetchone()
+        result['plan'] = None if ledger is None else json.loads(ledger[0])
     return result

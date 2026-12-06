@@ -13,6 +13,7 @@ python3 -B -m wind_turbine --db "$work/wind.sqlite" rotor --help
 python3 -B -m wind_turbine --db "$work/wind.sqlite" yaw --help
 python3 -B -m wind_turbine --db "$work/wind.sqlite" drive --help
 python3 -B -m wind_turbine --db "$work/wind.sqlite" joint --help
+python3 -B -m wind_turbine --db "$work/wind.sqlite" joint plan --help
 for system in rotor yaw drive; do
   for case in normal failure; do
     python3 -B -m wind_turbine --db "$work/wind.sqlite" "$system" run --fixture "fixtures/$system-$case.json"
@@ -57,6 +58,11 @@ python3 -B -m wind_turbine --db "$work/wind.sqlite" joint show --scene sample --
 - `observe` 需要 `beat`（当前待结算拍）和 `observation`，观测用 `speed` 与 `direction`，也可用 `{"missing":true}`。修订使用新事件标识，最新修订生效，旧记录留账。
 - `step` 需要 `beat`（当前待结算拍），可选内联 `observation` 或最新补录事件标识 `observation_ref`。两者都缺席且未补录时按缺测结算。可选 `request`（默认 8）、`stop`、`unwind`、`restart`（均默认 false）。`restart:true` 要求 `incident` 为当前事故代次，且不能同时 `stop`。提前申请的拍照常结算，回执码为 `RESTART_NOT_READY`。
 - `service` 需要 `component`（`blade1`、`blade2`、`blade3`、`pump`、`cooler`）和 `operation`（`fault` 或 `repair`）。维修须在停车时提交并带部件当前 `generation`；登记故障会增加该部件代次。服务不会推进拍号。
+- `plan` 提交偏航工单做离线试算，不写实绩帧，只在成功时登记一份工单台账。载荷需要 `horizon`（2–4 拍）、`trajectories`（至少两条带 `name` 的完整风况轨迹，每条给出视野内每拍的 `speed`/`direction` 或 `{"missing":true}`，首拍观测必须完全一致）、`options`（有符号偏航档位，服从每拍 10° 与绝对扭角 30° 边界）、固定 `request` 和整段最低交电 `minimum`。两条轨迹到当拍为止的风速、风向完全一致时，试算强制它们共用当拍位移；分支可区分后才允许各走各的。找不到在所有轨迹上都不触发联锁且达到下限的安排时回执 `YAW_PLAN_INFEASIBLE`，场景停在试算前的位置。
+
+试算沿每条轨迹接续自己的风窗、桨距、扭角、轴速与温度。每个首拍档位下，各已区分分支都取自己的最佳续拍，构成一套"安排"；推荐依据固定为最大最小（maximin）准则，再按各轨迹交电降序字典序与首拍位移稳定打破平局，因此被推荐的安排不会被另一套安排在所有轨迹上追平且在某一条上超过。回执的 `tradeoffs` 给出每条轨迹单独能达到的最大交电、推荐安排实际交付的交电和让出的空间；两条轨迹各自的最大交电若首拍命令不同，就不能拼成一张工单。
+
+执行工单时在 `step` 上带 `yaw_plan`（工单事件标识）；可选 `replan:true` 允许用修订后的观测重算余下拍。`observe` 的回执附 `plan_preview`：首次补录给出待发位移，修订观测会把旧待发位移标记为 `YAW_PLAN_STALE` 而不自动替换。此时用旧观测引用签出会被退回（`YAW_PLAN_STALE`），拍号与已入账电量保持原样；带 `replan:true` 并引用新观测时，试算从首拍实绩留下的状态出发，对不再属于原轨迹分支的剩余拍做单枝重算。视野末拍累计交电低于工单下限时回执 `YAW_PLAN_SHORTFALL` 并整拍回滚。没有 `yaw_plan` 的 `step` 照旧按当前对风误差追风。
 
 上述 `sample` 首拍结果的 `frames.drive` 字段节选为 `{"pressure":"4","speed":"3","torque":"8","energy":"24"}`。这组实绩即使在下一个服务事件之后仍可查到。每个写入回执附场景、事件标识、版本及拍号。完全相同的事件返还原回执，包括拒绝回执。同一标识改载荷触发 `EVENT_CONFLICT`。退出码 0 表示读取或提交成功，2 表示业务拒绝，3 表示输入错误，4 表示存储或审计错误。审计按回执顺序在新临时库重算，差异显示表及主键或回执序号。
 
